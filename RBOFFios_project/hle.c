@@ -176,10 +176,13 @@ int g_fast=0; static uint64_t vbase_ms=10000; static int vk=0;
 /* fast mode: guest time never runs slower than the frame clock (16.667 ms/frame); intra-frame timeGetTime ticks are
    capped at 16 ms per frame and idle waits advance the base directly (so they are not counted twice). */
 static uint64_t vtime_ms(void){ return vbase_ms+(vk>16?16:vk); }
+/* net/fast-mode diagnostics (shown in the perf log as the "가상시계" line): how the guest clock moves compared with the frame clock */
+static uint64_t dg_adv=0, dg_calls=0, dg_sleepms=0, dg_idle=0, dg_capped=0, dg_ahead=0, dg_frames=0;
 void hle_vsync_advance(void){
     if(!g_fast) return;
-    uint64_t ideal=10000+(uint64_t)(g_frames*16.6667), cur=vtime_ms();
-    vbase_ms = cur>ideal?cur:ideal; vk=0;
+    uint64_t ideal=10000+(uint64_t)(g_frames*16.6667), cur=vtime_ms(), old=vbase_ms;
+    dg_frames++; if(vk>16) dg_capped++; if(cur>ideal) dg_ahead++;
+    vbase_ms = cur>ideal?cur:ideal; vk=0; dg_adv+=vbase_ms-old;
     if(g_trace&&g_frames%300==0) fprintf(stderr,"[clock] frames=%d vtime=%llu ms (ideal %llu ms)\n",g_frames,(unsigned long long)vbase_ms,(unsigned long long)ideal);
 }
 /* Pause (app in the background / control centre): the emulator thread sleeps here, and the guest clock is moved forward by the time spent
@@ -247,7 +250,7 @@ void cheat_service(void){
     if(!cheat_mask&&cq_t==cq_h) g_cheat_flag=0;
 }
 uint64_t hle_now_us(void){ if(g_fast) return vtime_ms()*1000ull; return now_us()-t0_us+10000000ull; }
-static uint32_t vnow(void){ if(g_fast){ vk++; return (uint32_t)vtime_ms(); } return (uint32_t)((now_us()-t0_us)/1000)+10000; }
+static uint32_t vnow(void){ if(g_fast){ dg_calls++; vk++; return (uint32_t)vtime_ms(); } return (uint32_t)((now_us()-t0_us)/1000)+10000; }
 
 /* ---------------- files ---------------- */
 #define MAXH 256
@@ -388,11 +391,11 @@ static void h_Sleep(void){
         if(!waiting){ sched_set_waiting(1); *dl=now+(uint64_t)A(0)*1000ull; g_retry=1; return; }
         if(now<*dl){ g_retry=1; return; }
         sched_set_waiting(0); RET(0); return; }
-    if(g_fast) vk+=(int)A(0); else hle_sleep_us(A(0)*1000u,0); RET(0); }
+    if(g_fast){ vk+=(int)A(0); dg_sleepms+=A(0); } else hle_sleep_us(A(0)*1000u,0); RET(0); }
 typedef struct { uint32_t ra; int th, idx; uint64_t n, prev; } IdleRec;
 static IdleRec idle_tab[96];   /* diagnostic: idle ticks by (thread, guest return address of the last HLE call): which guest code is sitting in the wait */
 void hle_idle_tick(void){
-    if(g_fast){ vbase_ms+=1; return; }
+    if(g_fast){ vbase_ms+=1; dg_adv++; dg_idle++; return; }
     IdleRec *r=NULL; for(int i=0;i<96;i++){ if(idle_tab[i].n==0&&!idle_tab[i].ra){ r=&idle_tab[i]; r->ra=g_cur_ra; r->th=g_cur_th; r->idx=g_cur_idx; break; }
         if(idle_tab[i].ra==g_cur_ra&&idle_tab[i].th==g_cur_th){ r=&idle_tab[i]; break; } }
     if(r) r->n++;
@@ -716,6 +719,12 @@ int hle_prof_report(char *out,int n,int topk){
             if(len<n) len+=snprintf(out+len,n-len,"\n%-24.24s %5.1fms/s %7.0f회/s",hle_name(best),ms,calls);
         }
     }
+    if(!first&&dw>0&&g_fast&&len<n){
+        static uint64_t p_adv,p_calls,p_sl,p_idle,p_cap,p_ahead,p_fr; double k=1e9/dw;
+        uint64_t ideal=10000+(uint64_t)(g_frames*16.6667);
+        len+=snprintf(out+len,n-len,"\n가상시계: 게임시간 %+.0fms/s(정상≈1000) · 프레임 %.0f/s · timeGetTime %.0f회/s · Sleep가산 %.0fms/s · 유휴틱 %.0f/s · 16ms상한 %.0f프레임/s · 시계앞섬 %.0f프레임/s · 누적격차 %lldms",
+            (double)(dg_adv-p_adv)*k,(double)(dg_frames-p_fr)*k,(double)(dg_calls-p_calls)*k,(double)(dg_sleepms-p_sl)*k,(double)(dg_idle-p_idle)*k,(double)(dg_capped-p_cap)*k,(double)(dg_ahead-p_ahead)*k,(long long)((long long)vbase_ms-(long long)ideal));
+        p_adv=dg_adv;p_calls=dg_calls;p_sl=dg_sleepms;p_idle=dg_idle;p_cap=dg_capped;p_ahead=dg_ahead;p_fr=dg_frames; }
     if(!first&&dw>0){ for(int k=0;k<3;k++){ int bi=-1; uint64_t bv=0; for(int i=0;i<96;i++){ uint64_t dv=idle_tab[i].n-idle_tab[i].prev; if(dv>bv){ bv=dv; bi=i; } }
         if(bi<0||bv==0) break; if(len<n) len+=snprintf(out+len,n-len,"\n유휴틱 스레드%d %s 호출위치 %08x %.0f회/s",idle_tab[bi].th,hle_name(idle_tab[bi].idx),idle_tab[bi].ra,(double)bv*(1e9/dw)); idle_tab[bi].prev=idle_tab[bi].n; }
       for(int i=0;i<96;i++) idle_tab[i].prev=idle_tab[i].n; }
