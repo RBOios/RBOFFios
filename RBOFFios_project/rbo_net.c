@@ -31,8 +31,10 @@ static pthread_cond_t  cv = PTHREAD_COND_INITIALIZER;
 static uint16_t in_mask[2][RB]; static int32_t in_frame[2][RB];
 static volatile uint16_t local_mask = 0;
 static int peer_frame_seen, state, desync_frame, lost;
+static int peer_ahead_hint;      /* the other device says: "I wait for you on most frames" (it runs ahead of us) */
+static unsigned wait_hist;       /* bit per recent frame: did this device wait for the other one */
 static uint64_t sum_mine[SUM_SLOTS], sum_peer[SUM_SLOTS]; static int sum_mine_f[SUM_SLOTS], sum_peer_f[SUM_SLOTS];
-static uint64_t pace_t0;
+static uint64_t pace_t0, pace_base;   /* pace_base: the undisturbed 60 fps schedule of this session; catching up never goes beyond it */
 /* diagnostics (perf log "넷플레이" line): where the wall time of a frame goes */
 static uint64_t dn_wait_us, dn_wait_max, dn_waited, dn_work_us, dn_work_max, dn_sleep_us, dn_frames, dn_exit_us, dn_slow;
 
@@ -51,7 +53,7 @@ int rbo_net_configure(int slot, int delay, const int local_scans[9], RboNetSendF
     for (int p = 0; p < 2; p++) rbo_net_default_keymap(p, n_keymap[p]);
     memcpy(n_local, local_scans, sizeof n_local);
     for (int p = 0; p < 2; p++) for (int i = 0; i < RB; i++) { in_frame[p][i] = -1; in_mask[p][i] = 0; }
-    local_mask = 0; peer_frame_seen = 0; state = 0; desync_frame = 0; lost = 0; pace_t0 = 0;
+    local_mask = 0; peer_frame_seen = 0; peer_ahead_hint = 0; wait_hist = 0; state = 0; desync_frame = 0; lost = 0; pace_t0 = 0;
     for (int i = 0; i < SUM_SLOTS; i++) { sum_mine_f[i] = sum_peer_f[i] = -1; }
     g_on = 1;
     pthread_mutex_unlock(&mu);
@@ -101,6 +103,7 @@ void rbo_net_receive(const uint8_t *d, int len) {
         int f = (int)get32(d + 2), r = 1 - n_slot;
         in_mask[r][f & (RB - 1)] = (uint16_t)(d[6] | (d[7] << 8)); in_frame[r][f & (RB - 1)] = f;
         if (f > peer_frame_seen) peer_frame_seen = f;
+        if (len >= 9) peer_ahead_hint = d[8];
         pthread_cond_broadcast(&cv);
     } else if (d[1] == PKT_SUMMARY && len >= 14) {
         int f = (int)get32(d + 2), i = (f / SUMMARY_EVERY) % SUM_SLOTS; uint64_t h = 0;
@@ -134,7 +137,8 @@ void rbo_net_frame(void) {
     in_mask[n_slot][(F + D) & (RB - 1)] = lm; in_frame[n_slot][(F + D) & (RB - 1)] = F + D;
     pthread_mutex_unlock(&mu);
     pk[0] = PKT_MAGIC; pk[1] = PKT_INPUT; put32(pk + 2, (uint32_t)(F + D)); pk[6] = (uint8_t)lm; pk[7] = (uint8_t)(lm >> 8);
-    n_send(n_ctx, pk, 8);
+    { unsigned h = wait_hist & 15u; int c = (int)((h & 1) + ((h >> 1) & 1) + ((h >> 2) & 1) + ((h >> 3) & 1)); pk[8] = (c >= 3) ? 1 : 0; }   /* waited on 3 of the last 4 frames */
+    n_send(n_ctx, pk, 9);
 
     /* 2. both players' input for frame F (the first D frames have none) */
     uint16_t masks[2] = { 0, 0 };
@@ -142,7 +146,7 @@ void rbo_net_frame(void) {
     if (F > D) {
         uint64_t t0 = now_us_();
         while (!lost && !g_stop_req && in_frame[R][ix] != F) {
-            state = 1;
+            if (now_us_() - t0 > 300000ull) state = 1;   /* "waiting for the other device" only for a real stall, not for the few ms of an ordinary frame */
             struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_nsec += 50 * 1000000L; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
             pthread_cond_timedwait(&cv, &mu, &ts);
@@ -152,7 +156,7 @@ void rbo_net_frame(void) {
             }
         }
         if (state == 1) state = 0;
-        { uint64_t w = now_us_() - t0; if (w > 1000) { dn_wait_us += w; dn_waited++; if (w > dn_wait_max) dn_wait_max = w; } }
+        { uint64_t w = now_us_() - t0; wait_hist = (wait_hist << 1) | (w > 1000 ? 1u : 0u); if (w > 1000) { dn_wait_us += w; dn_waited++; if (w > dn_wait_max) dn_wait_max = w; } }
         if (in_frame[n_slot][ix] == F) masks[n_slot] = in_mask[n_slot][ix];
         if (in_frame[R][ix] == F)      masks[R] = in_mask[R][ix];
     }
@@ -171,10 +175,18 @@ void rbo_net_frame(void) {
 
     /* 5. the virtual clock does not wait by itself: hold the game to 60 fps with the real clock */
     uint64_t now = now_us_();
-    if (!pace_t0) pace_t0 = now - (uint64_t)F * 16667ull;
+    if (!pace_t0) pace_base = pace_t0 = now - (uint64_t)F * 16667ull;
+    /* After a stall on this device (loading, a slow frame) the other device runs ahead by up to `delay` frames and then waits for us on every frame;
+       its player sees us late. The frame numbers alone cannot show this (they are too old by the transport delay), so the other device tells us
+       when it keeps waiting. While it does, go back to the undisturbed schedule: no sleeping until the lost time is made up, never beyond it. */
+    int catching;
+    { unsigned h = wait_hist & 15u; int mine = (int)((h & 1) + ((h >> 1) & 1) + ((h >> 2) & 1) + ((h >> 3) & 1));
+      /* if we wait for the other device ourselves, neither of us is behind (just a slow link): do not catch up then */
+      catching = (peer_ahead_hint && mine <= 1) || (peer_frame_seen - D - F > 2); }
+    if (catching && pace_t0 > pace_base) pace_t0 = pace_base;
     uint64_t target = pace_t0 + (uint64_t)F * 16667ull;
     if (now < target) { hle_sleep_us(target - now, 2); dn_sleep_us += target - now; }
-    else if (now > target + 100000ull) pace_t0 = now - (uint64_t)F * 16667ull;   /* far behind (pause, slow stretch): do not rush to catch up */
+    else if (!catching && now > target + 100000ull) pace_t0 = now - (uint64_t)F * 16667ull;   /* far behind (pause, slow stretch): do not rush to catch up */
     dn_exit_us = now_us_();
 }
 
