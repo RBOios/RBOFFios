@@ -403,7 +403,13 @@ void hle_idle_tick(void){
 static void h_GetTickCount(void){ RET(vnow()); }
 static void h_timeGetTime(void){ RET(vnow()); }
 static uint64_t qpc_fast=0;   /* RBO_FAST (test mode): a fully virtual, repeatable counter */
-static void h_QueryPerformanceCounter(void){ uint64_t t=now_us()-t0_us; if(g_fast){ qpc_fast+=20; t=vtime_ms()*1000ull-10000000ull+qpc_fast; } wr32(A(0),(uint32_t)t); wr32(A(0)+4,(uint32_t)(t>>32)); RET(1); }
+static uint64_t qpc_last=0;
+static void h_QueryPerformanceCounter(void){ uint64_t t=now_us()-t0_us;
+    /* fast/net mode: exact microsecond frame clock (frame*16667 us). It used to follow the integer-millisecond guest clock, so the counter moved by
+       16 or 17 ms from frame to frame; a game that needs >= 1/60 s between two logic steps then skipped steps and looked like slow motion. Within one
+       frame every call still advances by 20 us, so the counter never stands still or goes backwards. */
+    if(g_fast){ t=(uint64_t)g_frames*16667ull; if(t<=qpc_last) t=qpc_last+20; qpc_last=t; qpc_fast=t; }
+    wr32(A(0),(uint32_t)t); wr32(A(0)+4,(uint32_t)(t>>32)); RET(1); }
 static void h_QueryPerformanceFrequency(void){ wr32(A(0),1000000); wr32(A(0)+4,0); RET(1); }
 static void fill_systime(uint32_t p,int local){
     time_t t=g_fast?(time_t)1700000000:time(NULL); struct tm tm; if(local)localtime_r(&t,&tm); else gmtime_r(&t,&tm);
