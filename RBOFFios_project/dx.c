@@ -264,7 +264,9 @@ int dshow_movie_active(void); void dshow_movie_pump(void);
 static void present(void){
     if(primary_id<0) return;
     Surf *p=&S[primary_id]; gpu_surf_access(p,0);
-    g_frames++; hle_vsync_advance(); ds_tick(); sched_frame_boundary(); run_keyscript(); ctl_frame_hook();
+    g_frames++; hle_vsync_advance(); ds_tick(); sched_frame_boundary(); run_keyscript(); { extern void rbo_net_frame(void); rbo_net_frame(); } ctl_frame_hook();
+    { static int hv=-1; if(hv<0){ const char *e=getenv("RBO_HASH_EVERY"); hv=e?atoi(e):0; }   /* test aid: determinism log */
+      if(hv>0 && g_frames%hv==0){ extern uint64_t state_mem_hash(void); fprintf(stderr,"[hash] frame=%d icount=%llu memhash=%016llx\n",g_frames,(unsigned long long)cpu.icount,(unsigned long long)state_mem_hash()); } }
     if(g_stop_req){ cpu.halted=1; return; }
     dshow_movie_pump();
     if(g_host_present && !dshow_movie_active() && (p->bpp==16||p->bpp==32)){   /* a playing movie owns the screen */
@@ -460,7 +462,9 @@ void dinput_register(void){
     vt_di=make_vtable(&in); vt_dev=make_vtable(&dv);
     hle_register("DINPUT8.dll","DirectInput8Create",5,di_DirectInput8Create);
 }
-void dx_set_key(int dik,int down){ if(dik>=0&&dik<256) keystate[dik]=down?0x80:0; }
+void dx_set_key_raw(int dik,int down){ if(dik>=0&&dik<256) keystate[dik]=down?0x80:0; }
+int rbo_net_local_key(int dik,int down);
+void dx_set_key(int dik,int down){ if(rbo_net_local_key(dik,down)) return; dx_set_key_raw(dik,down); }   /* two-device session: local keys only feed this device's input */
 
 /* ========================= DirectSound ========================= */
 #include <math.h>

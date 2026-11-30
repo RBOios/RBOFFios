@@ -226,9 +226,10 @@ static void cheat_push(int op,int id,int val){
     { static const char *nm[6]={"HP","SP","스킬포인트","스탯포인트","화살","돈"}; static const char *opn[5]={"","설정","증감","고정","고정 해제"};
       if(op==1||op==2) rbo_event("치트 %s %s %d",nm[id],opn[op],val); else rbo_event("치트 %s %s",nm[id],opn[op]); }
 }
-void rbo_cheat_set(int id,int value){ cheat_push(1,id,value); }
-void rbo_cheat_add(int id,int delta){ cheat_push(2,id,delta); }
-void rbo_cheat_freeze(int id,int on){ cheat_push(on?3:4,id,0); }
+extern int rbo_net_active(void);
+void rbo_cheat_set(int id,int value){ if(rbo_net_active()) return; cheat_push(1,id,value); }
+void rbo_cheat_add(int id,int delta){ if(rbo_net_active()) return; cheat_push(2,id,delta); }
+void rbo_cheat_freeze(int id,int on){ if(rbo_net_active()) return; cheat_push(on?3:4,id,0); }
 void rbo_cheat_reset(void){ cq_t=cq_h; cheat_mask=0; g_cheat_flag=0; }   /* a new game starts: forget everything */
 void cheat_service(void){
     if(!cheat_ok()) return;
@@ -571,7 +572,7 @@ static void h_one(void){ RET(1); }
 
 #define R(dll,name,n,fn) hle_register(dll,name,n,fn)
 void hle_init(void){
-    t0_us=now_us(); g_fast=getenv("RBO_FAST")!=NULL;
+    { extern int rbo_net_active(void); t0_us=now_us(); g_fast=getenv("RBO_FAST")!=NULL||rbo_net_active(); }   /* a two-device session needs the deterministic virtual clock */
     hle_dispatch=hle_dispatch_impl;
     cmdline_ptr=ga_str("rbo.exe");
     env_ptr=ga_alloc(16,1);

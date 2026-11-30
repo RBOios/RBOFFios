@@ -132,7 +132,38 @@ static void *cheat_test_thread(void *a){ (void)a; usleep(4000*1000);
     fprintf(stderr,"[cheat] clamped money=%d (want 999999999)\n",rbo_cheat_get(5));
     rbo_cheat_add(5,-2000000000); usleep(300*1000);
     fprintf(stderr,"[cheat] floor money=%d (want 0)\n",rbo_cheat_get(5)); return NULL; }
+
+/* ---------- two-device session test (PC build): both processes talk over a TCP socket on this machine ---------- */
+#include "rbo_net.h"
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+static int g_netfd=-1;
+static pthread_mutex_t g_netsend_mu=PTHREAD_MUTEX_INITIALIZER;
+static void net_send_cb(void *ctx,const uint8_t *d,int len){
+    (void)ctx; uint8_t buf[32]; if(len>30||g_netfd<0) return; buf[0]=(uint8_t)len; memcpy(buf+1,d,len);
+    pthread_mutex_lock(&g_netsend_mu); ssize_t w=write(g_netfd,buf,len+1); (void)w; pthread_mutex_unlock(&g_netsend_mu);
+}
+static int read_full(int fd,uint8_t *b,int n){ int g=0; while(g<n){ ssize_t r=read(fd,b+g,n-g); if(r<=0) return -1; g+=r; } return 0; }
+static void *net_recv_thread(void *a){ (void)a; uint8_t b[32];
+    for(;;){ if(read_full(g_netfd,b,1)<0) break; int n=b[0]; if(n>30||read_full(g_netfd,b,n)<0) break; rbo_net_receive(b,n); }
+    rbo_net_disconnect(); return NULL; }
+static int net_setup(const char *mode,const char *spec,int delay){   /* mode "host" (player 1) listens on port spec, "join" (player 2) connects to 127.0.0.1:spec */
+    int port=atoi(spec); struct sockaddr_in sa; memset(&sa,0,sizeof sa); sa.sin_family=AF_INET; sa.sin_port=htons((uint16_t)port); sa.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    int slot=!strcmp(mode,"host")?0:1;
+    if(slot==0){ int l=socket(AF_INET,SOCK_STREAM,0),one=1; setsockopt(l,SOL_SOCKET,SO_REUSEADDR,&one,sizeof one);
+        if(bind(l,(struct sockaddr*)&sa,sizeof sa)<0||listen(l,1)<0){ perror("net bind"); return -1; }
+        fprintf(stderr,"[net] waiting for player 2 on port %d\n",port); g_netfd=accept(l,NULL,NULL); close(l); }
+    else { g_netfd=socket(AF_INET,SOCK_STREAM,0); int tries=0; while(connect(g_netfd,(struct sockaddr*)&sa,sizeof sa)<0){ if(++tries>200){ perror("net connect"); return -1; } close(g_netfd); g_netfd=socket(AF_INET,SOCK_STREAM,0); usleep(100000); } }
+    if(g_netfd<0) return -1; int one=1; setsockopt(g_netfd,IPPROTO_TCP,TCP_NODELAY,&one,sizeof one);
+    int scans[9]; rbo_net_default_keymap(slot,scans);
+    if(rbo_net_configure(slot,delay,scans,net_send_cb,NULL)!=0) return -1;
+    pthread_t t; pthread_create(&t,NULL,net_recv_thread,NULL); pthread_detach(t);
+    fprintf(stderr,"[net] connected as player %d, input delay %d frames\n",slot+1,delay); return 0;
+}
 int main(int argc,char**argv){
+    const char *net_mode=NULL,*net_spec=NULL; int net_delay=4;
     if(getenv("RBO_CHEAT_TEST")){ pthread_t t; pthread_create(&t,NULL,cheat_test_thread,NULL); }
     if(getenv("RBO_PAUSE_TEST")){ pthread_t t; pthread_create(&t,NULL,pause_test_thread,NULL); }
     const char *exe=NULL; g_root="/home/claude/game";
@@ -142,6 +173,8 @@ int main(int argc,char**argv){
         else if(!strcmp(argv[i],"--trace")) g_trace=1;
         else if(!strcmp(argv[i],"--server")&&i+1<argc){ g_server=1; g_next_pause=atoi(argv[++i]); }
         else if(!strcmp(argv[i],"--trace2")) g_trace=2;
+        else if((!strcmp(argv[i],"--net-host")||!strcmp(argv[i],"--net-join"))&&i+1<argc){ net_mode=argv[i]+6; net_spec=argv[++i]; }
+        else if(!strcmp(argv[i],"--net-delay")&&i+1<argc) net_delay=atoi(argv[++i]);
         else if(!strcmp(argv[i],"--state-save")&&i+2<argc){ g_save_frame=atoi(argv[i+1]); g_save_file=argv[i+2]; i+=2; }
         else if(!strcmp(argv[i],"--state-load-at")&&i+2<argc){ g_load_frame=atoi(argv[i+1]); g_load_file=argv[i+2]; i+=2; }
         else if(!strcmp(argv[i],"--state-load")&&i+1<argc){ rbo_state_request(2,argv[++i]); }
@@ -151,6 +184,7 @@ int main(int argc,char**argv){
     if(!exe){ fprintf(stderr,"usage: rboemu [--root dir] [--frames N] [--trace] exe\n"); return 1; }
     { const char *fd=getenv("RBO_FRAME_DIR"); if(fd) snprintf(g_frame_dir,sizeof g_frame_dir,"%s",fd); char cmd[300]; snprintf(cmd,sizeof cmd,"mkdir -p %s",g_frame_dir); system(cmd); }
     if(g_server){ unlink("/tmp/rbo.cmd"); mkfifo("/tmp/rbo.cmd",0600); unlink("/tmp/rbo.out"); g_cmd=fopen("/tmp/rbo.cmd","r+"); }
+    if(net_mode&&net_setup(net_mode,net_spec,net_delay)!=0) return 1;
     return rbo_run(exe);
 }
 #endif

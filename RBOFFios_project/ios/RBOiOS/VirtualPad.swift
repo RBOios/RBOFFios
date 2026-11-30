@@ -268,9 +268,11 @@ struct VirtualPad: View {
     @StateObject private var touch = PadTouchController()
     // 블루투스/MFi 패드가 연결되면 true: D-pad / 4개 버튼 / PAUSE 는 숨기고, 치트 버튼과 패널은 그대로 둔다 (터치로 써야 하므로)
     private let controllerConnected: Bool
-    init(gameAspect: CGFloat = 4.0 / 3.0, controllerConnected: Bool = false) {
+    private let cheatsEnabled: Bool          // 2인 플레이 중에는 치트를 쓸 수 없어서 버튼을 숨김
+    init(gameAspect: CGFloat = 4.0 / 3.0, controllerConnected: Bool = false, cheatsEnabled: Bool = true) {
         self.gameAspect = gameAspect
         self.controllerConnected = controllerConnected
+        self.cheatsEnabled = cheatsEnabled
     }
     // Round buttons, laid out in a diamond. Units: fractions of the screen height, relative to the cluster centre.
     // 순서는 PadTouchController.actions (특수, 방어, 강 공격, 약 공격) 와 같아야 함
@@ -339,11 +341,13 @@ struct VirtualPad: View {
                 // 치트 버튼: PAUSE 바로 아래, 같은 크기(그림 비율도 같음)
                 let pauseW = pauseWidth * h * ui
                 let pauseH = (pauseW - 20) * 0.392 + 20
+                if cheatsEnabled {
                 CheatButton(open: showCheat)
                     .frame(width: pauseW)
                     .position(x: clusterCX, y: pauseTopMargin * h + pauseH + pauseH / 2 - 8)
                     .onTapGesture { showCheat.toggle() }
-                if showCheat {
+                }
+                if showCheat && cheatsEnabled {
                     // 패널은 치트 버튼 왼쪽에 놓는 작은 카드 (게임은 계속 진행되고, 카드 밖 터치는 그대로 게임으로 전달됨)
                     let px = max(CheatPanel.width / 2 + 8, clusterCX - pauseW / 2 - 8 - CheatPanel.width / 2)
                     CheatPanel(close: { showCheat = false })

@@ -25,6 +25,27 @@ enum KeyConfigPatcher {
         }
     }
 
+    /// 2인 플레이: 두 기기가 반드시 같은 KeyConfig 를 써야 한다 (엔진이 P1/P2 입력을 이 키로 게임에 넣음).
+    /// 1P = 방향키 / A S D F / 1, 2P = I K J L / Z X C V / 2 (rbo_net_default_keymap), 3P 는 비움. 이 기기의 컨트롤 설정과는 무관.
+    /// 혼자 하기를 시작하면 apply() 가 P2/P3 를 다시 비우고 applyPlayerOne() 이 P1 을 자기 컨트롤로 되돌린다.
+    static func applyNetKeys(root: URL) {
+        let fm = FileManager.default
+        let dir = root.appendingPathComponent("DATA/SaveData")
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        var data = Data(count: 328)
+        func put(_ offset: Int, _ value: UInt32) { for i in 0..<4 { data[offset + i] = UInt8((value >> (8 * UInt32(i))) & 0xFF) } }
+        for player in 0..<3 {
+            var keys = [Int32](repeating: 0, count: 9)
+            if player < 2 { rbo_net_default_keymap(Int32(player), &keys) }
+            let base = 4 + player * 108
+            for a in 0..<9 { put(base + a * 4, 1); put(base + 36 + a * 4, 0); put(base + 72 + a * 4, UInt32(keys[a])) }
+        }
+        for name in ["KeyConfig.cdt", "KeyConfig.v2", "KeyConfig.v3", "KeyConfig.v4"] {
+            let url = dir.appendingPathComponent(name)
+            if name == "KeyConfig.v4" || fm.fileExists(atPath: url.path) { try? data.write(to: url, options: .atomic) }
+        }
+    }
+
     /// Writes player 1's game keys (the launcher's 컨트롤 설정) into DATA/SaveData/KeyConfig.v4, so the game listens to the same keys the touch pad and
     /// gamepad send. File layout: UInt32 version (0), then 3 players x 108 bytes = 9 input types + 9 device indexes + 9 scan codes (UInt32 each, little endian).
     /// A missing file is created with only player 1 assigned; an existing file only gets player 1's block changed (a .before-p1.bak copy is kept once).

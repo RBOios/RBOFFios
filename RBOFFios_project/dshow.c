@@ -94,6 +94,7 @@ static void on_audio(plm_t *p,plm_samples_t *s,void *u){
 }
 static int movie_open(const char *gpath){
     movie_close();
+    { extern int rbo_net_active(void); if(rbo_net_active()){ fprintf(stderr,"[Movie] skipped (two-device play): %s\n",gpath); return 0; } }   /* the host-side decoder is not part of the lockstep: both devices skip movies the same way */
     char host[1200]; if(!resolve_path(gpath,host,sizeof host)){ fprintf(stderr,"[Movie] file not found: %s\n",gpath); return 0; }
     mv.plm=plm_create_with_filename(host);
     if(!mv.plm){ fprintf(stderr,"[Movie] cannot open %s\n",host); return 0; }

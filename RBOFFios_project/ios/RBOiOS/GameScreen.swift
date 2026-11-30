@@ -44,6 +44,8 @@ struct GameScreen: View {
     let edition: Edition
     let root: URL
     let screenSize: ScreenSize
+    var net: NetLaunch? = nil                    // 근처 기기와 2인 플레이일 때만 값이 있음
+    @State private var netText = ""            // 2인 플레이 상태 안내 (상대 기다리는 중 / 연결 끊김 / 동기화 오류)
     @State private var host: EmulatorHost? = nil
     @State private var finished = false
     @StateObject private var pad = PadInput()   // physical gamepad; also tells us when to hide the touch pad
@@ -77,7 +79,7 @@ struct GameScreen: View {
         ZStack {
             if let host = host { MetalGameView(host: host).ignoresSafeArea() }
             // 패드가 연결되면 D-pad/버튼/PAUSE 만 숨기고, 치트 버튼·패널은 계속 보임 (VirtualPad 안에서 처리)
-            VirtualPad(gameAspect: CGFloat(screenSize.aspect), controllerConnected: pad.controllerConnected)
+            VirtualPad(gameAspect: CGFloat(screenSize.aspect), controllerConnected: pad.controllerConnected, cheatsEnabled: net == nil)
             if host != nil {   // 왼쪽 위: 음량 아이콘, 그 아래에 SAVE / LOAD (음량 슬라이더가 펼쳐지면 같이 아래로 밀림)
                 VStack {
                     HStack {
@@ -85,7 +87,7 @@ struct GameScreen: View {
                             // 음량 아이콘은 블루투스 패드를 연결해도 계속 보임
                             VolumeControl()
                             // 퀵 저장 / 불러오기 (슬롯 1개). 게임패드를 연결해도 계속 보임
-                            if !finished { QuickStateBar() }
+                            if !finished && net == nil { QuickStateBar() }      // 2인 플레이 중에는 SAVE/LOAD 를 쓸 수 없음
                         }
                         Spacer()
                     }
@@ -107,6 +109,13 @@ struct GameScreen: View {
                     Spacer()
                 }.padding(8).allowsHitTesting(false)
             }
+            if !netText.isEmpty {
+                VStack {
+                    Text(netText).font(.system(size: 14, weight: .semibold)).foregroundColor(.orange)
+                        .padding(.horizontal, 12).padding(.vertical, 6).background(Color.black.opacity(0.7)).cornerRadius(8)
+                    Spacer()
+                }.padding(.top, 6).allowsHitTesting(false)
+            }
             if let m = slotUI.mode { SlotPickerView(mode: m) }       // 저장/불러오기 슬롯 선택 화면
             if finished {
                 VStack(spacing: 12) {
@@ -117,6 +126,16 @@ struct GameScreen: View {
             }
         }
         .onReceive(statsTimer) { _ in
+            if net != nil {
+                var st = RboNetStatus()
+                rbo_net_get_status(&st)
+                switch st.state {
+                case 1: netText = tr("상대 기기를 기다리는 중…")
+                case 2: netText = tr("상대 기기와 연결이 끊겼어요 (상대 캐릭터는 가만히 서 있어요)")
+                case 3: netText = trf("두 기기의 게임이 달라졌어요 (프레임 %d) — 게임을 다시 시작해 주세요", st.desync_frame)
+                default: if st.frame > 0 { netText = "" }
+                }
+            }
             var f: Int32 = 0; var ms: Double = 0; var idle: Double = 0; var insns: UInt64 = 0
             rbo_get_stats2(&f, &ms, &idle, &insns)
             let df = Int(f - lastFrames), dms = ms - lastPresentMs
@@ -147,10 +166,15 @@ struct GameScreen: View {
             guard let p = MetalPresenter.make() else { return }
             p.displayAspect = screenSize.aspect
             let h = EmulatorHost(presenter: p)
-            h.onFinished = { finished = true; logLine("게임 종료") }
+            h.onFinished = { finished = true; logLine("게임 종료"); if net != nil { NetSession.shared.shutdownEngine() } }
             openLog()
             host = h; pad.start()
-            h.start(root: root, exe: edition.exeName)
+            if net != nil {
+                netText = tr("상대 기기를 기다리는 중…")
+                NetSession.shared.arm { h.start(root: root, exe: edition.exeName) }     // 두 기기가 모두 준비되면 같은 순간에 시작
+            } else {
+                h.start(root: root, exe: edition.exeName)
+            }
         }
     }
 }

@@ -96,7 +96,8 @@ int rbo_get_events(char *out,int n){
     pthread_mutex_unlock(&ev_mu);
     return len;
 }
-void rbo_set_paused(int p){ p=p?1:0; if(p!=g_paused) rbo_event("일시정지 %s",p?"켬":"끔"); g_paused=p; }
+void rbo_set_paused(int p){ p=p?1:0; { extern int rbo_net_active(void); if(rbo_net_active()) return; }   /* the other device would wait for us: no pausing during a two-device session */
+    if(p!=g_paused) rbo_event("일시정지 %s",p?"켬":"끔"); g_paused=p; }
 extern volatile float g_vol_master, g_vol_bgm;
 void rbo_set_volume(float master,float bgm){ if(master<0)master=0; if(master>1)master=1; if(bgm<0)bgm=0; if(bgm>1)bgm=1; g_vol_master=master; g_vol_bgm=bgm; }
 void rbo_stop(void){ g_stop_req=1; }

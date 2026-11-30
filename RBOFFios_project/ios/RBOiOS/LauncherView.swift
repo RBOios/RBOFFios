@@ -5,6 +5,9 @@ struct LauncherView: View {
     @State private var folderName: String = ""
     @State private var showPicker = false
     @State private var showControls = false    // 컨트롤 설정 화면
+    @State private var showNet = false         // 2인 플레이 로비
+    @State private var netRoot: URL? = nil
+    @State private var netLaunch: NetLaunch? = nil
     @State private var running: Edition? = nil
     @State private var gameURL: URL? = nil
     @State private var message: String = ""
@@ -30,7 +33,7 @@ struct LauncherView: View {
                 }.ignoresSafeArea()
             }
             if let ed = running, let url = gameURL {
-                GameScreen(edition: ed, root: url, screenSize: screenSize)
+                GameScreen(edition: ed, root: url, screenSize: netLaunch != nil ? .s640 : screenSize, net: netLaunch)   // 2인 플레이는 두 기기가 같은 화면 설정으로 시작해야 함
             } else {
                 menu.id(langRaw)    // 언어가 바뀌면 메뉴를 새로 만들어서 모든 글자가 새 언어로 바뀌게 함
             }
@@ -39,6 +42,11 @@ struct LauncherView: View {
             if case .success(let url) = result { saveBookmark(url) }
         }
         .fullScreenCover(isPresented: $showControls) { ControlsView() }
+        .fullScreenCover(isPresented: $showNet) {
+            if let r = netRoot {
+                NetLobbyView(root: r, close: { showNet = false }, onStart: { l in startNet(l) })
+            }
+        }
         .onAppear { restoreName(); if running == nil { BGM.play() } }
         .onChange(of: running) { r in if r == nil { BGM.play() } else { BGM.stop() } }
     }
@@ -60,6 +68,7 @@ struct LauncherView: View {
                 .pickerStyle(.menu).accentColor(.cyan).lineLimit(1).fixedSize()   // "640x480"이 두 줄로 꺾이지 않게
             }
             Button(tr("컨트롤 설정")) { ClickSound.play(); showControls = true }.foregroundColor(.cyan)
+            Button(tr("2인 플레이 (근처 기기)")) { ClickSound.play(); openNetLobby() }.foregroundColor(.cyan)
             Button(tr("게임 폴더 선택…")) { ClickSound.play(); showPicker = true }.foregroundColor(.cyan)
             Text(folderName.isEmpty ? tr("게임 폴더가 선택되지 않았어요 (RBO_Ex3.exe와 DATA 폴더가 있는 곳)") : trf("폴더: %@", folderName))
                 .font(.footnote).foregroundColor(.gray)
@@ -101,7 +110,23 @@ struct LauncherView: View {
             folderName = u.lastPathComponent
         }
     }
-    private func launch(_ ed: Edition) {
+    /// 2인 플레이 로비 열기: 게임 폴더를 확인하고, 이전 2인 플레이로 바뀐 저장 데이터가 있으면 내 데이터로 먼저 되돌린다.
+    private func openNetLobby() {
+        var stale = false
+        guard !bookmark.isEmpty,
+              let url = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale),
+              url.startAccessingSecurityScopedResource() else { message = tr("먼저 게임 폴더를 선택해 주세요."); return }
+        guard FileManager.default.fileExists(atPath: url.appendingPathComponent(Edition.ex3.exeName).path) else {
+            message = trf("%@ 파일을 찾지 못했어요.", Edition.ex3.exeName); url.stopAccessingSecurityScopedResource(); return
+        }
+        NetSaveSync.restoreSolo(root: url)
+        message = ""; netRoot = url; showNet = true
+    }
+    private func startNet(_ l: NetLaunch) {
+        showNet = false; netLaunch = l
+        launch(.ex3, net: true)
+    }
+    private func launch(_ ed: Edition, net: Bool = false) {
         var stale = false
         guard !bookmark.isEmpty,
               let url = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale),
@@ -110,9 +135,18 @@ struct LauncherView: View {
         guard FileManager.default.fileExists(atPath: exe.path) else {
             message = trf("%@ 파일을 찾지 못했어요.", ed.exeName); url.stopAccessingSecurityScopedResource(); return
         }
-        KeyConfigPatcher.apply(root: url)
-        KeyConfigPatcher.applyPlayerOne(root: url, controls: GameControls.shared)   // 컨트롤 설정의 게임 키를 게임의 KeyConfig.v4에 기록
-        SystemConfigPatcher.apply(root: url, size: screenSize)  // the launcher's screen-size choice; the picture is always 640x480 and the GPU scales it
+        if net {
+            // 2인 플레이: 두 기기가 완전히 같은 설정으로 시작해야 함 (2인용 키 설정, 640x480)
+            KeyConfigPatcher.apply(root: url)
+            KeyConfigPatcher.applyNetKeys(root: url)
+            SystemConfigPatcher.apply(root: url, size: .s640)
+        } else {
+            netLaunch = nil
+            NetSaveSync.restoreSolo(root: url)                    // 2인 플레이 전에 백업해 둔 내 저장 데이터가 있으면 되돌림
+            KeyConfigPatcher.apply(root: url)
+            KeyConfigPatcher.applyPlayerOne(root: url, controls: GameControls.shared)   // 컨트롤 설정의 게임 키를 게임의 KeyConfig.v4에 기록
+            SystemConfigPatcher.apply(root: url, size: screenSize)  // the launcher's screen-size choice; the picture is always 640x480 and the GPU scales it
+        }
         message = ""; gameURL = url; running = ed        // access stays open while the game runs
     }
 }

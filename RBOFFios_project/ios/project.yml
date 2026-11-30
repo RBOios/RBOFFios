@@ -31,6 +31,7 @@ targets:
       - path: ../state.c
       - path: ../main.c
       - path: ../rbo_api.c
+      - path: ../rbo_net.c
       - path: ../cpu.h
         buildPhase: none
       - path: ../hle.h
@@ -41,11 +42,14 @@ targets:
         buildPhase: none
       - path: ../rbo_api.h
         buildPhase: none
+      - path: ../rbo_net.h
+        buildPhase: none
       - path: ../state.h
         buildPhase: none
     dependencies:
       - sdk: Metal.framework
       - sdk: MetalKit.framework
+      - sdk: MultipeerConnectivity.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.rbo.ios

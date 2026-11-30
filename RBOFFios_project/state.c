@@ -206,6 +206,7 @@ int state_stray_pages(void){
 }
 int rbo_state_request(int op,const char *path){
     if(op!=1&&op!=2) return -1;
+    { extern int rbo_net_active(void); if(rbo_net_active()){ result(-9,"2인 플레이 중에는 저장/불러오기를 쓸 수 없어요"); return -3; } }   /* it would make the two devices' games differ */
     if(__atomic_load_n(&g_state_res,__ATOMIC_ACQUIRE)==1||g_state_req) return -2;     /* busy */
     snprintf(g_state_path,sizeof g_state_path,"%s",path);
     result(1,"");

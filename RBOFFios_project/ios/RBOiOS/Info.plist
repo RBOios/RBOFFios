@@ -15,4 +15,6 @@
   <key>UIFileSharingEnabled</key><true/>
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>
   <key>UIStatusBarHidden</key><true/>
+  <key>NSLocalNetworkUsageDescription</key><string>근처 기기와 2인 플레이를 하기 위해 로컬 네트워크를 사용합니다.</string>
+  <key>NSBonjourServices</key><array><string>_rbo-battle._tcp</string><string>_rbo-battle._udp</string></array>
 </dict></plist>
