@@ -34,6 +34,9 @@ struct LauncherView: View {
             }
             if let ed = running, let url = gameURL {
                 GameScreen(edition: ed, root: url, screenSize: netLaunch != nil ? .s640 : screenSize, net: netLaunch)   // 2인 플레이는 두 기기가 같은 화면 설정으로 시작해야 함
+            } else if showNet, let r = netRoot {
+                // 2인 플레이 로비: 팝업(fullScreenCover) 대신 이 화면 안에 직접 그림 (팝업이 검은 화면으로만 뜨는 문제를 피함)
+                NetLobbyView(root: r, close: { showNet = false }, onStart: { l in startNet(l) })
             } else {
                 menu.id(langRaw)    // 언어가 바뀌면 메뉴를 새로 만들어서 모든 글자가 새 언어로 바뀌게 함
             }
@@ -42,11 +45,6 @@ struct LauncherView: View {
             if case .success(let url) = result { saveBookmark(url) }
         }
         .fullScreenCover(isPresented: $showControls) { ControlsView() }
-        .fullScreenCover(isPresented: $showNet) {
-            if let r = netRoot {
-                NetLobbyView(root: r, close: { showNet = false }, onStart: { l in startNet(l) })
-            }
-        }
         .onAppear { restoreName(); if running == nil { BGM.play() } }
         .onChange(of: running) { r in if r == nil { BGM.play() } else { BGM.stop() } }
     }
