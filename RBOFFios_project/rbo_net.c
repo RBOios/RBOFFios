@@ -33,6 +33,8 @@ static volatile uint16_t local_mask = 0;
 static int peer_frame_seen, state, desync_frame, lost;
 static uint64_t sum_mine[SUM_SLOTS], sum_peer[SUM_SLOTS]; static int sum_mine_f[SUM_SLOTS], sum_peer_f[SUM_SLOTS];
 static uint64_t pace_t0;
+/* diagnostics (perf log "넷플레이" line): where the wall time of a frame goes */
+static uint64_t dn_wait_us, dn_wait_max, dn_waited, dn_work_us, dn_work_max, dn_sleep_us, dn_frames, dn_exit_us, dn_slow;
 
 void rbo_net_default_keymap(int p, int out[9]) {
     static const int k[2][9] = {
@@ -124,6 +126,7 @@ void rbo_net_frame(void) {
     if (!g_on) return;
     const int F = g_frames, D = n_delay, R = 1 - n_slot, ix = F & (RB - 1);
     uint8_t pk[16];
+    { uint64_t en = now_us_(); if (dn_exit_us) { uint64_t w = en - dn_exit_us; dn_work_us += w; if (w > dn_work_max) dn_work_max = w; if (w > 20000) dn_slow++; } dn_frames++; }
 
     /* 1. my input of this moment takes effect at frame F+D: store it and tell the other device */
     uint16_t lm = local_mask;
@@ -149,6 +152,7 @@ void rbo_net_frame(void) {
             }
         }
         if (state == 1) state = 0;
+        { uint64_t w = now_us_() - t0; if (w > 1000) { dn_wait_us += w; dn_waited++; if (w > dn_wait_max) dn_wait_max = w; } }
         if (in_frame[n_slot][ix] == F) masks[n_slot] = in_mask[n_slot][ix];
         if (in_frame[R][ix] == F)      masks[R] = in_mask[R][ix];
     }
@@ -169,6 +173,25 @@ void rbo_net_frame(void) {
     uint64_t now = now_us_();
     if (!pace_t0) pace_t0 = now - (uint64_t)F * 16667ull;
     uint64_t target = pace_t0 + (uint64_t)F * 16667ull;
-    if (now < target) hle_sleep_us(target - now, 2);
+    if (now < target) { hle_sleep_us(target - now, 2); dn_sleep_us += target - now; }
     else if (now > target + 100000ull) pace_t0 = now - (uint64_t)F * 16667ull;   /* far behind (pause, slow stretch): do not rush to catch up */
+    dn_exit_us = now_us_();
+}
+
+/* One line for the perf log (called once a second by the stats code): the share of the second spent waiting for the other device, frame work time
+   (guest + rendering, without waiting/pacing) and frames that took longer than 20 ms of work. */
+int rbo_net_diag_report(char *out, int n) {
+    static uint64_t p_t, p_wait, p_waited, p_work, p_sleep, p_frames, p_slow;
+    if (!g_on || n <= 0) return 0;
+    uint64_t t = now_us_(); int len = 0;
+    if (p_t && t > p_t) {
+        double k = 1e6 / (double)(t - p_t); uint64_t fr = dn_frames - p_frames; if (!fr) fr = 1;
+        len = snprintf(out, n, "\n넷플레이: 입력지연 %d프레임 · 상대기다림 %.0fms/s (%llu프레임, 최대 %.0fms) · 프레임작업 평균 %.1fms 최대 %.1fms · 20ms초과 %.0f프레임/s · 페이싱슬립 %.0fms/s",
+            n_delay, (double)(dn_wait_us - p_wait) * k / 1000.0, (unsigned long long)(dn_waited - p_waited), dn_wait_max / 1000.0,
+            (double)(dn_work_us - p_work) / fr / 1000.0, dn_work_max / 1000.0, (double)(dn_slow - p_slow) * k, (double)(dn_sleep_us - p_sleep) * k / 1000.0);
+        dn_wait_max = 0; dn_work_max = 0;
+    }
+    if (len >= n) len = n - 1;
+    p_t = t; p_wait = dn_wait_us; p_waited = dn_waited; p_work = dn_work_us; p_sleep = dn_sleep_us; p_frames = dn_frames; p_slow = dn_slow;
+    return len;
 }

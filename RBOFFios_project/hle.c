@@ -725,6 +725,7 @@ int hle_prof_report(char *out,int n,int topk){
             if(len<n) len+=snprintf(out+len,n-len,"\n%-24.24s %5.1fms/s %7.0f회/s",hle_name(best),ms,calls);
         }
     }
+    if(!first&&dw>0&&g_fast&&len<n){ extern int rbo_net_diag_report(char*,int); len+=rbo_net_diag_report(out+len,n-len); }
     if(!first&&dw>0&&g_fast&&len<n){
         static uint64_t p_adv,p_calls,p_sl,p_idle,p_cap,p_ahead,p_fr; double k=1e9/dw;
         uint64_t ideal=10000+(uint64_t)(g_frames*16.6667);
