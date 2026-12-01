@@ -21,6 +21,6 @@ After specifying the folder, the exe file is case-sensitive.
 
 - Please be sure to name it RBO_Ex3.exe.
 
-<img src="https://github.com/user-attachments/assets/480fc5d6-5660-4c2c-abb1-edd46a98aeb2" width="500" />
+<img src="https://github.com/user-attachments/assets/5a25b438-e8ed-4291-b005-3c806a46063b" width="500" />
 <br>
 <img src="https://github.com/user-attachments/assets/e4fadcb9-2cb7-495d-8961-7f107b00123f" width="500" />
